@@ -1,4 +1,4 @@
-"""译文悬浮窗：贴在聊天区域旁边，置顶、不抢焦点、不会被截图拍进去。"""
+"""译文悬浮窗：贴在聊天区域旁边，置顶且不抢焦点。"""
 from __future__ import annotations
 
 import time
@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..winutil import exclude_from_capture
 from .style import ACCENT, ERROR, MUTED, paint_panel
 
 
@@ -128,9 +127,10 @@ class ResultWindow(QWidget):
         with QPainter(self) as painter:
             paint_panel(painter, self.rect().toRectF())
 
-    def showEvent(self, event):  # noqa: N802
-        super().showEvent(event)
-        exclude_from_capture(int(self.winId()))  # 不被自己的截图拍到
+    def show_result(self) -> None:
+        self.show()
+        if self._pinned:
+            self.raise_()
 
     def closeEvent(self, event: QCloseEvent):  # noqa: N802
         self.closed.emit()
@@ -140,12 +140,16 @@ class ResultWindow(QWidget):
     def set_busy(self, busy: bool, message: str = "正在识别并翻译…") -> None:
         self.btn_refresh.setEnabled(not busy)
         if busy:
+            self.text.clear()
+            self.btn_copy.setEnabled(False)
             self.status.setStyleSheet(f"color: {ACCENT};")
             self.status.setText(message)
             self._fit_height()
 
     def set_error(self, message: str) -> None:
         self.btn_refresh.setEnabled(True)
+        self.text.clear()
+        self.btn_copy.setEnabled(False)
         self.status.setText(f"出错：{message}")
         self.status.setStyleSheet(f"color: {ERROR};")
         self._fit_height()
@@ -153,6 +157,7 @@ class ResultWindow(QWidget):
     def set_result(self, text: str, note: str = "") -> None:
         self.status.setStyleSheet(f"color: {MUTED};")
         self.text.setPlainText(text.strip())
+        self.btn_copy.setEnabled(bool(text.strip()))
         stamp = time.strftime("%H:%M:%S")
         self.status.setText(f"已翻译 {stamp}" + (f" · {note}" if note else ""))
         self.btn_refresh.setEnabled(True)

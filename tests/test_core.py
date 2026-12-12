@@ -538,6 +538,48 @@ class TranslatorTests(unittest.TestCase):
         with self.assertRaisesRegex(LLMError, "中文译文"):
             translator.translate_screenshot("QUJD", "vision")
 
+    def test_mixed_chat_retries_partial_translation_and_preserves_identifiers(self) -> None:
+        from unittest.mock import Mock
+
+        from app.translator import Translator
+
+        line = {"speaker": "Shiro猫", "source": "まず集合して then push mid, TeamB",
+                "language": "mul", "translation": "先集合，再推中路，TeamB", "keep": ["TeamB"]}
+        complete = json.dumps({"lines": [line]}, ensure_ascii=False)
+        for partial in ("先集合，再 push mid，TeamB", "まず集合して，再推中路，TeamB"):
+            with self.subTest(partial=partial):
+                client = Mock()
+                client.chat.side_effect = [complete.replace(line["translation"], partial), complete]
+                translated = Translator(client).translate_screenshot("QUJD", "vision")
+                self.assertEqual(translated, "Shiro猫：先集合，再推中路，TeamB")
+                self.assertEqual(client.chat.call_count, 2)
+
+        client = Mock()
+        client.chat.return_value = json.dumps({"lines": [{"speaker": "Shiro猫", "source": "FPS 只有 30",
+                                                          "language": "mul", "translation": "FPS 只有 30",
+                                                          "keep": ["FPS"]}]})
+        self.assertEqual(Translator(client).translate_screenshot("QUJD", "vision"), "Shiro猫：FPS 只有 30")
+        client.chat.assert_called_once()
+
+    def test_screenshot_displays_plain_or_partial_translation(self) -> None:
+        from unittest.mock import Mock
+
+        from app.translator import Translator
+
+        client = Mock()
+        translator = Translator(client)
+        client.chat.return_value = "译文：先等等，我马上回来。"
+        self.assertEqual(translator.translate_screenshot("QUJD", "vision"), "先等等，我马上回来。")
+        client.chat.assert_called_once()
+
+        client.chat.side_effect = [
+            json.dumps({"lines": [{"speaker": "A", "source": "Wait, then push mid",
+                                   "translation": "等一下，然后 push mid"}]}),
+            '{"lines":[',
+        ]
+        self.assertEqual(translator.translate_screenshot("QUJD", "vision"),
+                         "A：等一下，然后 push mid\n（部分文字可能未译）")
+
     def test_translate_text_empty(self) -> None:
         from app.translator import Translator
 

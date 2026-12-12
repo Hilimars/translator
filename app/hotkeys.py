@@ -20,7 +20,7 @@ WM_APP_ACTIVATE = 0x8001            # WM_APP + 1：让已运行的实例显示�
 WM_APP_QUIT = 0x8002                # WM_APP + 2：更高权限的新实例接管时，通知旧实例优雅退出
 IPC_WINDOW_TITLE = "GameTranslatorIPC"  # 隐藏窗口的标题，供 FindWindow 查找
 IPC_VERSION_PROPERTY = "GameTranslatorIPCVersion"
-IPC_VERSION = 2  # 已支持当前的 Win32 热键注册与消息分发
+IPC_VERSION = 4  # 启动脚本据此接管仍在运行的旧版本
 
 
 class HotkeyManager(QObject, QAbstractNativeEventFilter):

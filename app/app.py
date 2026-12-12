@@ -328,36 +328,46 @@ class TranslatorApp(QObject):
     def _on_capture_cancelled(self) -> None:
         self._selector = None
         if self._result_was_visible:
-            self.result_win.show()
+            self.result_win.show_result()
         self._restore_focus()
         self._translate_queued_capture()
 
     def translate_region(self, rect: QRect, *, force: bool = False, image: QImage | None = None) -> None:
         if self._capture_busy:
             return
-        img = grab_region(rect) if image is None else image
+        img = image
+        if img is None:
+            window = self.result_win
+            overlap = window.isVisible() and window.frameGeometry().intersects(rect)
+            if overlap:
+                window.hide()
+            try:
+                img = grab_region(rect)
+            finally:
+                if overlap:
+                    window.show_result()
         if img.isNull():
-            self.result_win.show()
-            self.result_win.set_error("截图失败，请重试")
+            self._on_screenshot_error("截图失败，请重试")
+            self.result_win.show_result()
             return
         img = upscale_image(img, int(self.cfg["upscale"]))
         b64 = image_to_png_base64(img)
         if not b64:
-            self.result_win.show()
-            self.result_win.set_error("截图编码失败")
+            self._on_screenshot_error("截图编码失败")
+            self.result_win.show_result()
             return
         digest = hashlib.md5(b64.encode("ascii")).hexdigest()
         if not force and digest == self._last_image_hash and not self._last_failed:
-            self.result_win.show()
             self.result_win.set_unchanged()
+            self.result_win.show_result()
             return
         self._pending_hash = digest
         self._capture_busy = True
         self._last_failed = False
         if self.result_win.region != rect:
             self.result_win.set_region(rect)
-        self.result_win.show()
         self.result_win.set_busy(True)
+        self.result_win.show_result()
         note = f"{img.width()}×{img.height()}"
         self.runner.run(self.translator.translate_screenshot, b64, self.cfg["api.vision_model"],
                         on_done=lambda text: self._on_screenshot_done(text, note),
@@ -367,11 +377,15 @@ class TranslatorApp(QObject):
     def _on_screenshot_done(self, text: str, note: str = "") -> None:
         self._last_image_hash = self._pending_hash
         self.result_win.set_result(text, note)
+        if self.result_win.isVisible():
+            self.result_win.show_result()
         log.info("截图翻译完成：%s", text[:160].replace("\n", " | "))
 
     def _on_screenshot_error(self, message: str) -> None:
         self._last_failed = True
         self.result_win.set_error(message)
+        if self.result_win.isVisible():
+            self.result_win.show_result()
         log.error("截图翻译失败：%s", message)
 
     def _after_capture(self) -> None:

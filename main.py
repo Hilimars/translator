@@ -111,7 +111,7 @@ def _find_ipc_hwnd(pid: int) -> int:
 
 
 def _takeover_running_instance(hwnd: int, *, upgrade_running: bool, timeout: float = 2.5) -> bool:
-    """通知低权限或热键实现过旧的实例退出。"""
+    """通知低权限或版本过旧的实例退出。"""
     import time
 
     from app.hotkeys import IPC_VERSION, IPC_VERSION_PROPERTY, WM_APP_QUIT
@@ -130,7 +130,7 @@ def _takeover_running_instance(hwnd: int, *, upgrade_running: bool, timeout: flo
         return False
 
     log = logging.getLogger("translator.main")
-    log.info("通知运行中的实例退出（PID %s，%s 权限，热键协议 %s）",
+    log.info("通知运行中的实例退出（PID %s，%s 权限，IPC 版本 %s）",
              pid, integrity_level_name(existing_il), version)
     if not post_message(hwnd, WM_APP_QUIT):
         return False
@@ -195,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--selftest", action="store_true",
                         help="运行环境自检（窗口、抓屏、防截屏、快捷键、配置），结果写入日志后退出")
     parser.add_argument("--verbose", action="store_true", help="输出调试日志")
-    parser.add_argument("--upgrade-running", action="store_true", help="更新热键实现后接管旧的运行实例")
+    parser.add_argument("--upgrade-running", action="store_true", help="接管仍在运行的旧版本实例")
     args = parser.parse_args(argv)
 
     log_file = setup_logging(args.verbose)

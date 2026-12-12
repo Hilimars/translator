@@ -465,6 +465,27 @@ class TranslatorAppTests(_Base):
         self.assertEqual(fake.image_calls, 3)
         self.assertEqual(c._selector, None)
 
+    def test_refresh_hides_overlapping_result_during_capture(self) -> None:
+        from unittest.mock import patch
+
+        c = self.controller
+        c._prev_hwnd = 0
+        c.result_win.setGeometry(20, 20, 360, 130)
+        c.result_win.show()
+        rect = QRect(30, 40, 100, 40)
+
+        def capture(_rect):
+            self.assertFalse(c.result_win.isVisible())
+            return make_image(rect.width(), rect.height())
+
+        with patch.object(self.appmod, "grab_region", side_effect=capture) as grab:
+            c.translate_region(rect, force=True)
+        grab.assert_called_once_with(rect)
+        c.runner.wait_all(3000)
+        spin(50)
+        self.assertTrue(c.result_win.isVisible())
+        self.assertIn("已翻译", c.result_win.status.text())
+
     def test_translate_error_marks_last_failed_and_retries(self) -> None:
         c = self.controller
         fake: _FakeTranslator = c.translator  # type: ignore[assignment]
