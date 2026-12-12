@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+logs/
+config.json
+*.lock
+build/
+build_debug/
+dist/
+dist_debug/
+dist_onefile/
+build_log.txt
+app.ico
+wheels/
+tests/_tmp*/
+tests/__pycache__/
+pip-*/
