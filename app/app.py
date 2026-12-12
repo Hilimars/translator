@@ -57,7 +57,7 @@ HELP_TEXT = """
 关闭主窗口后仍可使用快捷键。单击托盘图标或再次双击程序即可打开主窗口。
 如需退出，请在托盘菜单中选择「退出」。配置文件的位置可在「模型接口」页查看。</p>
 <p><b>鲸鱼娘桌宠</b><br>
-拖动可移动位置，双击打开输入翻译，右键可进入桌宠设置。全屏时桌宠会自动隐藏。</p>
+拖动可移动位置，双击打开输入翻译，右键可进入桌宠设置。可勾选希望隐藏桌宠的前台应用。</p>
 <p><b>游戏全屏</b><br>
 如果输入弹窗让游戏失去焦点，可改用无边框窗口，或在「翻译偏好」尝试开启
 「输入弹窗不抢游戏焦点」。</p>"""
@@ -297,7 +297,7 @@ class TranslatorApp(QObject):
         self.cfg["pet.position"] = [point.x(), point.y()]
         self._save_cfg()
 
-    def pet_keeps_fullscreen_state(self, foreground: int) -> bool:
+    def pet_keeps_visibility_state(self, foreground: int) -> bool:
         if not is_own_window(foreground):
             return False
         return self._main_win is None or int(self._main_win.winId()) != foreground

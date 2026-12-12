@@ -130,6 +130,17 @@ QComboBox QAbstractItemView {
     selection-color: #3440bf;
     padding: 4px;
 }
+QListWidget#petAppList {
+    background: #ffffff;
+    color: #192438;
+    border: 1px solid #cfd7e5;
+    border-radius: 7px;
+    selection-background-color: #e9edff;
+    selection-color: #3440bf;
+    padding: 4px;
+}
+QListWidget#petAppList:focus { border-color: #5967df; }
+QListWidget#petAppList::item { padding: 4px; }
 QCheckBox { spacing: 8px; }
 QCheckBox:focus { color: #3440bf; }
 

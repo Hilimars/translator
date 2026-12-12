@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import ntpath
 import os
 import sys
 from copy import deepcopy
@@ -69,8 +70,16 @@ DEFAULTS: dict[str, Any] = {
     "auto_refresh": 0,  # 秒；0 = 关闭
     "last_region": None,  # [x, y, w, h]
     "show_tray_message": True,
-    "pet": {"enabled": True, "size": "medium", "animated": True, "position": None},
+    "pet": {"enabled": True, "size": "medium", "animated": True, "position": None, "hidden_apps": []},
 }
+
+
+def pet_hidden_apps(value: Any) -> list[str]:
+    """读取去重后的 Windows 应用路径，保留路径原本的大小写。"""
+    if not isinstance(value, list):
+        return []
+    paths = {ntpath.normcase(path): path for path in value if isinstance(path, str) and path}
+    return list(paths.values())
 
 
 def app_dir() -> Path:

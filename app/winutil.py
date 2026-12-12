@@ -125,11 +125,6 @@ if IS_WINDOWS:
             ("rcCaret", wintypes.RECT),
         )
 
-    class MONITORINFO(ctypes.Structure):
-        _fields_ = (("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
-                    ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD))
-
-
     user32.RegisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT)
     user32.RegisterHotKey.restype = wintypes.BOOL
     user32.UnregisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int)
@@ -161,19 +156,8 @@ if IS_WINDOWS:
     user32.ShowWindow.restype = wintypes.BOOL
     user32.IsIconic.argtypes = (wintypes.HWND,)
     user32.IsIconic.restype = wintypes.BOOL
-    user32.IsZoomed.argtypes = (wintypes.HWND,)
-    user32.IsZoomed.restype = wintypes.BOOL
-    user32.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
-    user32.GetWindowLongW.restype = wintypes.LONG
-    user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
-    user32.GetWindowRect.restype = wintypes.BOOL
-    user32.MonitorFromWindow.argtypes = (wintypes.HWND, wintypes.DWORD)
-    user32.MonitorFromWindow.restype = wintypes.HANDLE
-    user32.GetMonitorInfoW.argtypes = (wintypes.HANDLE, ctypes.POINTER(MONITORINFO))
-    user32.GetMonitorInfoW.restype = wintypes.BOOL
-    user32.SetWindowPos.argtypes = (wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
-                                   ctypes.c_int, ctypes.c_int, wintypes.UINT)
-    user32.SetWindowPos.restype = wintypes.BOOL
+    user32.IsWindowVisible.argtypes = (wintypes.HWND,)
+    user32.IsWindowVisible.restype = wintypes.BOOL
     dwmapi.DwmGetWindowAttribute.argtypes = (wintypes.HWND, wintypes.DWORD,
                                             ctypes.c_void_p, wintypes.DWORD)
     dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
@@ -203,6 +187,8 @@ if IS_WINDOWS:
     user32.RemovePropW.restype = wintypes.HANDLE
     user32.EnumWindows.argtypes = (ctypes.c_void_p, wintypes.LPARAM)
     user32.EnumWindows.restype = wintypes.BOOL
+    user32.EnumChildWindows.argtypes = (wintypes.HWND, ctypes.c_void_p, wintypes.LPARAM)
+    user32.EnumChildWindows.restype = wintypes.BOOL
     user32.SetFocus.argtypes = (wintypes.HWND,)
     user32.SetFocus.restype = wintypes.HWND
     user32.GetFocus.restype = wintypes.HWND
@@ -222,6 +208,9 @@ if IS_WINDOWS:
     kernel32.GetCurrentProcess.restype = wintypes.HANDLE
     kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
     kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = (
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
     kernel32.CloseHandle.restype = wintypes.BOOL
     kernel32.GlobalAlloc.argtypes = (wintypes.UINT, ctypes.c_size_t)
@@ -407,45 +396,72 @@ def is_shell_window(hwnd: int) -> bool:
     return get_window_class(hwnd) in _SHELL_WINDOW_CLASSES
 
 
-def covers_monitor(window: tuple[int, int, int, int], monitor: tuple[int, int, int, int],
-                   work: tuple[int, int, int, int], *, maximized_with_frame: bool) -> bool:
-    """几何坐标均为物理像素，允许 DWM 边缘有 1 像素的取整误差。"""
-    if maximized_with_frame and all(abs(a - b) <= 1 for a, b in zip(window, work)):
-        return False
-    left, top, right, bottom = window
-    return (left <= monitor[0] + 1 and top <= monitor[1] + 1
-            and right >= monitor[2] - 1 and bottom >= monitor[3] - 1)
+def _app_window_pid(hwnd: int) -> int:
+    pid = get_window_pid(hwnd)
+    if pid in (0, os.getpid()):
+        return 0
+    window_class = get_window_class(hwnd)
+    if window_class in _SHELL_WINDOW_CLASSES:
+        return 0
+    if window_class != "ApplicationFrameWindow":
+        return pid
+
+    # Windows 商店应用的外框由系统进程托管，从内容窗口获取应用本身的进程。
+    app_pid = 0
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    @callback_type
+    def find_app(child, _lparam):
+        nonlocal app_pid
+        if get_window_class(child) == "Windows.UI.Core.CoreWindow":
+            app_pid = get_window_pid(child)
+        return not app_pid
+
+    user32.EnumChildWindows(hwnd, find_app, 0)
+    return app_pid
 
 
-def window_covers_monitor(hwnd: int, monitor_window: int) -> bool:
-    """用同一坐标系比较外部前台窗口和桌宠所在的显示器。"""
-    if (not is_window_valid(hwnd) or user32.IsIconic(hwnd)
-            or is_own_window(hwnd) or is_shell_window(hwnd)):
-        return False
-    monitor = user32.MonitorFromWindow(monitor_window, 2)  # MONITOR_DEFAULTTONEAREST
-    info = MONITORINFO()
-    info.cbSize = ctypes.sizeof(info)
-    if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
-        return False
-    bounds = wintypes.RECT()
-    # DWMWA_EXTENDED_FRAME_BOUNDS 不含普通窗口的不可见调节边缘。
-    if dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(bounds), ctypes.sizeof(bounds)) != 0:
-        if not user32.GetWindowRect(hwnd, ctypes.byref(bounds)):
-            return False
-    style = user32.GetWindowLongW(hwnd, -16)  # GWL_STYLE
-    framed = style & 0x00C00000 == 0x00C00000 or bool(style & 0x00040000)
-
-    def edges(rect: wintypes.RECT) -> tuple[int, int, int, int]:
-        return rect.left, rect.top, rect.right, rect.bottom
-
-    return covers_monitor(edges(bounds), edges(info.rcMonitor), edges(info.rcWork),
-                          maximized_with_frame=bool(framed and user32.IsZoomed(hwnd)))
+def _process_image_path(pid: int) -> str:
+    if not pid:
+        return ""
+    process = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not process:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(len(buf))
+        if kernel32.QueryFullProcessImageNameW(process, 0, buf, ctypes.byref(size)):
+            return buf.value
+        return ""
+    finally:
+        kernel32.CloseHandle(process)
 
 
-def clear_window_topmost(hwnd: int) -> None:
-    if IS_WINDOWS:
-        # HWND_NOTOPMOST + SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
-        user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x0013)
+def get_window_app_path(hwnd: int) -> str:
+    """返回窗口所属应用的可执行文件路径，供桌宠匹配。"""
+    return _process_image_path(_app_window_pid(hwnd)) if IS_WINDOWS and hwnd else ""
+
+
+def list_running_window_apps() -> list[str]:
+    """列出带可见顶层窗口的应用，包括已最小化的应用。"""
+    if not IS_WINDOWS:
+        return []
+    pids: set[int] = set()
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    @callback_type
+    def collect(hwnd, _lparam):
+        if user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd):
+            cloaked = wintypes.DWORD()
+            dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked))
+            if not cloaked.value:
+                pid = _app_window_pid(hwnd)
+                if pid:
+                    pids.add(pid)
+        return True
+
+    user32.EnumWindows(collect, 0)
+    return list({path for pid in pids if (path := _process_image_path(pid))})
 
 
 def flush_desktop_composition() -> None:

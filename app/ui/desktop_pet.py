@@ -1,18 +1,18 @@
-"""桌宠的交互、动画和全屏避让。"""
+"""桌宠的交互、动画和按应用隐藏。"""
 from __future__ import annotations
 
 import logging
 from contextlib import contextmanager
+from ntpath import normcase
 from pathlib import Path
-from time import monotonic
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
-from ..config import PET_SIZES
-from ..winutil import clear_window_topmost, flush_desktop_composition, get_foreground_window, window_covers_monitor
+from ..config import PET_SIZES, pet_hidden_apps
+from ..winutil import flush_desktop_composition, get_foreground_window, get_window_app_path
 
 if TYPE_CHECKING:
     from ..app import TranslatorApp
@@ -54,7 +54,8 @@ class DesktopPet(QWidget):
     positionSaved = Signal(QPoint)
 
     def __init__(self, controller: TranslatorApp):
-        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
+        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint
+                         | Qt.WindowDoesNotAcceptFocus | Qt.WindowStaysOnTopHint)
         self.controller = controller
         self.setWindowTitle("鲸鱼娘")
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -70,8 +71,9 @@ class DesktopPet(QWidget):
         self._drag_offset = QPoint()
         self._dragging = False
         self._captures = 0
-        self._fullscreen = False
-        self._resume_at = 0.0
+        self._hidden_apps: set[str] = set()
+        self._foreground: int | None = None
+        self._foreground_app = ""
         self._running = False
         self._watch_timer = QTimer(self)
         self._watch_timer.setInterval(120)
@@ -97,6 +99,7 @@ class DesktopPet(QWidget):
         if self._running or self.sprites.still.isNull():
             return
         self._running = True
+        self._foreground_app = ""
         app = self.controller.qapp
         app.screenAdded.connect(self._screen_added)
         app.screenRemoved.connect(self._display_changed)
@@ -125,6 +128,8 @@ class DesktopPet(QWidget):
 
     def apply_settings(self) -> None:
         cfg = self.controller.cfg
+        self._hidden_apps = {normcase(path) for path in pet_hidden_apps(cfg["pet.hidden_apps"])}
+        self._foreground = None
         size = next((pixels for key, _, pixels in PET_SIZES if key == cfg["pet.size"]), 160)
         self.setFixedSize(size, size)
         self._animated = bool(cfg["pet.animated"])
@@ -175,19 +180,22 @@ class DesktopPet(QWidget):
         if not cfg["pet.enabled"]:
             self._hide_pet()
             return
+        raise_pet = False
         if QGuiApplication.platformName() == "windows":
             foreground = get_foreground_window()
-            # 本程序的临时翻译窗口成为前台时，沿用打开前的判定。
-            if foreground and not self.controller.pet_keeps_fullscreen_state(foreground):
-                fullscreen = window_covers_monitor(foreground, int(self.winId()))
-                if self._fullscreen and not fullscreen:
-                    self._resume_at = monotonic() + 0.30
-                self._fullscreen = fullscreen
-        if self._fullscreen or self._captures or monotonic() < self._resume_at:
+            if foreground != self._foreground:
+                self._foreground = foreground
+                # 临时翻译窗口沿用打开前的可见性。
+                if not foreground or not self.controller.pet_keeps_visibility_state(foreground):
+                    self._foreground_app = normcase(get_window_app_path(foreground)) if self._hidden_apps else ""
+                    raise_pet = bool(foreground)
+        if self._captures or self._foreground_app in self._hidden_apps:
             self._hide_pet()
         elif not self.isVisible():
             self.show()
             self._select_animation()
+        elif raise_pet:
+            self.raise_()
 
     def _hide_pet(self) -> bool:
         visible = self.isVisible() or self._menu.isVisible()
@@ -283,8 +291,6 @@ class DesktopPet(QWidget):
         point.setX(max(area.left(), min(point.x(), area.right() - size.width() + 1)))
         point.setY(max(area.top(), min(point.y(), area.bottom() - size.height() + 1)))
         self._menu.popup(point)
-        if QGuiApplication.platformName() == "windows":
-            clear_window_topmost(int(self._menu.winId()))
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:

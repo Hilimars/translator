@@ -4,10 +4,11 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import ntpath
 import os
 from typing import Any
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSignalBlocker, Qt, QThread, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QSignalBlocker, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -17,6 +18,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QSizePolicy,
@@ -27,9 +30,9 @@ from PySide6.QtWidgets import (
 )
 
 from .. import config as cfgmod
-from ..config import LANGUAGES, PET_SIZES, Config
+from ..config import LANGUAGES, PET_SIZES, Config, pet_hidden_apps
 from ..llm import LLMClient
-from ..winutil import hotkey_display, hotkey_is_available, qt_key_to_vk, vk_to_spec
+from ..winutil import hotkey_display, hotkey_is_available, list_running_window_apps, qt_key_to_vk, vk_to_spec
 from .style import ACCENT, ERROR, MUTED, SUCCESS
 
 log = logging.getLogger("translator.settings")
@@ -227,6 +230,12 @@ class SettingsForm(QWidget):
         for hk in (self.hk_capture, self.hk_input, self.hk_recapture):
             hk.changed.connect(lambda _s: self.edited.emit())
         self._saved = self.snapshot()
+        self.page_pet.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.page_pet and event.type() == QEvent.Type.Show:
+            self._refresh_pet_apps()
+        return super().eventFilter(watched, event)
 
     # ==================================================================
     # 接口配置页
@@ -455,8 +464,56 @@ class SettingsForm(QWidget):
         credits.setOpenExternalLinks(True)
         body.addWidget(credits)
         layout.addWidget(card)
+
+        refresh = QPushButton("刷新应用列表")
+        refresh.clicked.connect(self._refresh_pet_apps)
+        apps_card, apps_body = _make_card("隐藏桌宠的应用", refresh)
+        hint = QLabel("勾选应用并保存。切到已勾选的应用时隐藏桌宠，切走后恢复置顶。")
+        hint.setWordWrap(True)
+        hint.setProperty("role", "muted")
+        apps_body.addWidget(hint)
+        self.list_pet_apps = QListWidget()
+        self.list_pet_apps.setObjectName("petAppList")
+        self.list_pet_apps.setAccessibleName("隐藏桌宠的应用")
+        self.list_pet_apps.setFixedHeight(142)
+        apps_body.addWidget(self.list_pet_apps)
+        self.lbl_no_pet_apps = QLabel("没有检测到已打开的应用。打开应用后点击刷新。")
+        self.lbl_no_pet_apps.setWordWrap(True)
+        self.lbl_no_pet_apps.setProperty("role", "muted")
+        apps_body.addWidget(self.lbl_no_pet_apps)
+        self._running_pet_apps: list[str] = []
+        self._populate_pet_apps(pet_hidden_apps(self.cfg["pet.hidden_apps"]))
+        self.list_pet_apps.itemChanged.connect(lambda _item: self.edited.emit())
+        layout.addWidget(apps_card)
         layout.addStretch(1)
         return page
+
+    def _selected_pet_apps(self) -> list[str]:
+        items = (self.list_pet_apps.item(i) for i in range(self.list_pet_apps.count()))
+        return [item.data(Qt.UserRole) for item in items if item.checkState() == Qt.Checked]
+
+    def _refresh_pet_apps(self) -> None:
+        self._running_pet_apps = list_running_window_apps()
+        self._populate_pet_apps(self._selected_pet_apps())
+
+    def _populate_pet_apps(self, selected: list[str]) -> None:
+        checked = {ntpath.normcase(path): path for path in selected}
+        running = {ntpath.normcase(path): path for path in self._running_pet_apps}
+        paths = running | checked
+        with QSignalBlocker(self.list_pet_apps):
+            self.list_pet_apps.clear()
+            for key in sorted(paths, key=lambda key: (ntpath.basename(key), key)):
+                path = paths[key]
+                title = ntpath.basename(path)
+                if key not in running:
+                    title += "（未检测到窗口）"
+                item = QListWidgetItem(title)
+                item.setToolTip(path)
+                item.setData(Qt.UserRole, path)
+                item.setCheckState(Qt.Checked if key in checked else Qt.Unchecked)
+                self.list_pet_apps.addItem(item)
+        self.list_pet_apps.setVisible(bool(paths))
+        self.lbl_no_pet_apps.setVisible(not paths)
 
     def _reset_pet_position(self) -> None:
         self._pet_reset_position = True
@@ -494,6 +551,7 @@ class SettingsForm(QWidget):
             "pet_enabled": self.chk_pet_enabled.isChecked(),
             "pet_animated": self.chk_pet_animated.isChecked(),
             "pet_size": self.cmb_pet_size.currentData(),
+            "pet_hidden_apps": self._selected_pet_apps(),
             "pet_reset_position": self._pet_reset_position,
         }
 
@@ -525,6 +583,7 @@ class SettingsForm(QWidget):
         self.chk_pet_enabled.setChecked(bool(c["pet.enabled"]))
         self.chk_pet_animated.setChecked(bool(c["pet.animated"]))
         self._load_pet_size(c["pet.size"])
+        self._populate_pet_apps(pet_hidden_apps(c["pet.hidden_apps"]))
         self._pet_reset_position = False
         self.btn_pet_reset_position.setEnabled(True)
         self.set_error("")
@@ -598,6 +657,7 @@ class SettingsForm(QWidget):
         c["pet.enabled"] = self.chk_pet_enabled.isChecked()
         c["pet.animated"] = self.chk_pet_animated.isChecked()
         c["pet.size"] = self.cmb_pet_size.currentData()
+        c["pet.hidden_apps"] = self._selected_pet_apps()
         if self._pet_reset_position:
             c["pet.position"] = None
         try:
@@ -634,6 +694,7 @@ class SettingsForm(QWidget):
         self.chk_pet_enabled.setChecked(d["pet"]["enabled"])
         self.chk_pet_animated.setChecked(d["pet"]["animated"])
         self._select_data(self.cmb_pet_size, d["pet"]["size"])
+        self._populate_pet_apps(d["pet"]["hidden_apps"])
         self._reset_pet_position()
         self.set_error("")
 

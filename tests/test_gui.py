@@ -423,7 +423,8 @@ class TranslatorAppTests(_Base):
         c.start(show_window=False)
         pet = c.pet
         self.assertTrue(pet.isVisible())
-        self.assertFalse(pet.windowFlags() & Qt.WindowStaysOnTopHint)
+        self.assertTrue(pet.windowFlags() & Qt.WindowStaysOnTopHint)
+        self.assertTrue(pet.windowFlags() & Qt.WindowDoesNotAcceptFocus)
         self.assertEqual(pet.width(), 160)
         self.assertTrue(pet._animation_timer.isActive())
         for name, frames in ANIMATIONS.items():
@@ -483,35 +484,80 @@ class TranslatorAppTests(_Base):
         c.runner.wait_all()
         spin()
 
-    def test_pet_fullscreen_pauses_and_honors_translation_window(self) -> None:
+    def test_pet_hides_for_selected_foreground_apps(self) -> None:
         from app.ui import desktop_pet
 
         c = self.controller
         c.start(show_window=False)
         pet = c.pet
+        game = r"C:\Games\Game.exe"
+        browser = r"C:\Browser\Browser.exe"
+        c.cfg["pet.hidden_apps"] = [game]
         with (patch.object(desktop_pet.QGuiApplication, "platformName", return_value="windows"),
               patch.object(desktop_pet, "get_foreground_window", return_value=100) as foreground,
-              patch.object(desktop_pet, "window_covers_monitor", return_value=True) as covers,
-              patch.object(c, "pet_keeps_fullscreen_state", side_effect=lambda hwnd: hwnd == 200),
-              patch.object(desktop_pet, "monotonic", return_value=1.0) as ticks):
+              patch.object(desktop_pet, "get_window_app_path",
+                           side_effect={100: browser, 200: "", 300: game.lower()}.get) as app_path,
+              patch.object(c, "pet_keeps_visibility_state", side_effect=lambda hwnd: hwnd == 200)):
+            pet.apply_settings()
+            self.assertTrue(pet.isVisible())
+            pet.refresh_visibility()
+            app_path.assert_called_once_with(100)
+
             pet._menu.popup(pet.pos())
+            foreground.return_value = 300
             pet.refresh_visibility()
             self.assertFalse(pet.isVisible())
             self.assertFalse(pet._menu.isVisible())
             self.assertFalse(pet._animation_timer.isActive())
 
             foreground.return_value = 200
-            covers.return_value = False
             pet.refresh_visibility()
             self.assertFalse(pet.isVisible())
 
-            foreground.return_value = 300
-            pet.refresh_visibility()
-            self.assertFalse(pet.isVisible())
-            ticks.return_value = 1.45
+            foreground.return_value = 100
             pet.refresh_visibility()
             self.assertTrue(pet.isVisible())
             self.assertTrue(pet._animation_timer.isActive())
+
+            c.cfg["pet.hidden_apps"] = [browser]
+            pet.apply_settings()
+            self.assertFalse(pet.isVisible())
+            c.cfg["pet.hidden_apps"] = []
+            pet.apply_settings()
+            self.assertTrue(pet.isVisible())
+
+    def test_pet_app_picker_refresh_keeps_checked_apps_and_saves(self) -> None:
+        from PySide6.QtTest import QTest
+        from app.ui import settings_form
+
+        c = self.controller
+        game = r"C:\Games\Game.exe"
+        browser = r"C:\Browser\Browser.exe"
+        with patch.object(settings_form, "list_running_window_apps", return_value=[browser, game, game.lower()]) as apps:
+            c.show_pet_settings()
+            form = c.main_win.form
+            picker = form.list_pet_apps
+            self.assertEqual(picker.count(), 2)
+            self.assertFalse(form.is_dirty())
+
+            game_item = next(picker.item(i) for i in range(picker.count())
+                             if picker.item(i).data(Qt.UserRole).lower() == game.lower())
+            picker.setCurrentItem(game_item)
+            QTest.keyClick(picker, Qt.Key_Space)
+            self.assertTrue(form.is_dirty())
+            apps.return_value = [browser]
+            form._refresh_pet_apps()
+            checked = [picker.item(i) for i in range(picker.count())
+                       if picker.item(i).checkState() == Qt.Checked]
+            self.assertEqual(len(checked), 1)
+            self.assertEqual(checked[0].data(Qt.UserRole).lower(), game.lower())
+            self.assertTrue(c.main_win.save(confirm_no_key=False))
+            self.assertEqual(Config(c.cfg.path)["pet.hidden_apps"], [checked[0].data(Qt.UserRole)])
+            self.assertFalse(form.is_dirty())
+            checked[0].setCheckState(Qt.Unchecked)
+            c.main_win.discard()
+            self.assertFalse(form.is_dirty())
+            self.assertEqual(form.snapshot()["pet_hidden_apps"][0].lower(), game.lower())
 
     def test_hotkeys_registered_without_error(self) -> None:
         c = self.controller

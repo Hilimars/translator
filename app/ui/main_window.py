@@ -85,7 +85,7 @@ class MainWindow(QWidget):
         ("快捷键", "keyboard", "点击「录制」，然后按下要使用的组合键。"),
         ("翻译偏好", "settings", ""),
         ("使用说明", "help", ""),
-        ("桌宠", "settings", "无边框全屏时自动隐藏，切回桌面后恢复。"),
+        ("桌宠", "settings", ""),
     )
 
     def __init__(self, cfg: Config, controller: "TranslatorApp"):
