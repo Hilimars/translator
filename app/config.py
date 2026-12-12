@@ -41,6 +41,8 @@ INPUT_MODES: list[tuple[str, str, str]] = [
     ("copy", "仅复制", "只复制到剪贴板并切回目标窗口，由你按 Ctrl+V 粘贴（反作弊游戏最稳、零风险）"),
 ]
 
+PET_SIZES = (("small", "小", 120), ("medium", "中", 160), ("large", "大", 208))
+
 DEFAULTS: dict[str, Any] = {
     "api": {
         "base_url": "https://open.bigmodel.cn/api/paas/v4",
@@ -67,6 +69,7 @@ DEFAULTS: dict[str, Any] = {
     "auto_refresh": 0,  # 秒；0 = 关闭
     "last_region": None,  # [x, y, w, h]
     "show_tray_message": True,
+    "pet": {"enabled": True, "size": "medium", "animated": True, "position": None},
 }
 
 

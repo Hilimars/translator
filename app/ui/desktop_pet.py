@@ -1,0 +1,319 @@
+"""桌宠的交互、动画和全屏避让。"""
+from __future__ import annotations
+
+import logging
+from contextlib import contextmanager
+from pathlib import Path
+from time import monotonic
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication, QPainter, QPixmap
+from PySide6.QtWidgets import QApplication, QMenu, QWidget
+
+from ..config import PET_SIZES
+from ..winutil import clear_window_topmost, flush_desktop_composition, get_foreground_window, window_covers_monitor
+
+if TYPE_CHECKING:
+    from ..app import TranslatorApp
+
+log = logging.getLogger("translator.pet")
+ASSETS = Path(__file__).resolve().parents[1] / "assets" / "whale_pet" / "sprites"
+FRAME_SIZE = 256
+# 每项为 (帧序号, 毫秒)。成功与失败为一次性反馈。
+ANIMATIONS = {
+    "idle": ((0, 2400), (1, 110), (2, 90)),
+    "drag": ((0, 200),),
+    "work": ((0, 360), (1, 300), (2, 330)),
+    "success": ((0, 170), (1, 260), (2, 320)),
+    "error": ((0, 100), (1, 660)),
+}
+
+
+class PetSprites:
+    def __init__(self, directory: Path = ASSETS) -> None:
+        self.directory = directory
+        self.still = QPixmap(str(directory / "still.png"))
+        self._frames: dict[str, list[QPixmap]] = {}
+
+    def frame(self, name: str, index: int) -> QPixmap:
+        if name not in self._frames:
+            atlas = QPixmap(str(self.directory / f"{name}.png"))
+            count = max(index for index, _ in ANIMATIONS[name]) + 1
+            frames = []
+            if atlas.width() == FRAME_SIZE * count and atlas.height() == FRAME_SIZE:
+                frames = [atlas.copy(i * FRAME_SIZE, 0, FRAME_SIZE, FRAME_SIZE) for i in range(count)]
+            else:
+                log.warning("桌宠动作 %s 无法加载，使用静态立绘", name)
+            self._frames[name] = frames
+        frames = self._frames[name]
+        return frames[index] if frames else self.still
+
+
+class DesktopPet(QWidget):
+    positionSaved = Signal(QPoint)
+
+    def __init__(self, controller: TranslatorApp):
+        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
+        self.controller = controller
+        self.setWindowTitle("鲸鱼娘")
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.sprites = PetSprites()
+        self._frame = self.sprites.still
+        self._animated = False
+        self._state = "idle"
+        self._step = 0
+        self._feedback = ""
+        self._drag_origin: QPoint | None = None
+        self._drag_offset = QPoint()
+        self._dragging = False
+        self._captures = 0
+        self._fullscreen = False
+        self._resume_at = 0.0
+        self._running = False
+        self._watch_timer = QTimer(self)
+        self._watch_timer.setInterval(120)
+        self._watch_timer.timeout.connect(self.refresh_visibility)
+        self._animation_timer = QTimer(self)
+        self._animation_timer.setSingleShot(True)
+        self._animation_timer.timeout.connect(self._advance)
+        self._menu = QMenu(self)
+        self._menu.addAction("设置", controller.show_pet_settings)
+        self._menu.addSeparator()
+        self._menu.addAction("截图翻译", controller.start_capture)
+        self._menu.addAction("重翻上次区域", lambda: controller.refresh_last(force=True))
+        self._menu.addAction("输入翻译", controller.show_input_popup)
+        self._menu.addSeparator()
+        self._menu.addAction("隐藏桌宠", controller.toggle_pet)
+        self.positionSaved.connect(controller.save_pet_position)
+
+    @property
+    def is_running(self) -> bool:
+        return self._running
+
+    def start(self) -> None:
+        if self._running or self.sprites.still.isNull():
+            return
+        self._running = True
+        app = self.controller.qapp
+        app.screenAdded.connect(self._screen_added)
+        app.screenRemoved.connect(self._display_changed)
+        for screen in app.screens():
+            self._watch_screen(screen)
+        self.apply_settings()
+        self._watch_timer.start()
+
+    def stop(self) -> None:
+        if not self._running:
+            return
+        self._running = False
+        self._watch_timer.stop()
+        app = self.controller.qapp
+        try:
+            app.screenAdded.disconnect(self._screen_added)
+            app.screenRemoved.disconnect(self._display_changed)
+        except (RuntimeError, TypeError):
+            pass
+        for screen in app.screens():
+            try:
+                screen.availableGeometryChanged.disconnect(self._display_changed)
+            except (RuntimeError, TypeError):
+                pass
+        self._hide_pet()
+
+    def apply_settings(self) -> None:
+        cfg = self.controller.cfg
+        size = next((pixels for key, _, pixels in PET_SIZES if key == cfg["pet.size"]), 160)
+        self.setFixedSize(size, size)
+        self._animated = bool(cfg["pet.animated"])
+        if not self._animated:
+            self._feedback = ""
+        self._display_changed()
+        self._select_animation()
+
+    def _watch_screen(self, screen) -> None:
+        screen.availableGeometryChanged.connect(self._display_changed)
+
+    def _screen_added(self, screen) -> None:
+        self._watch_screen(screen)
+        self._display_changed()
+
+    def _display_changed(self, *_args) -> None:
+        if not self._dragging:
+            saved = self.controller.cfg["pet.position"]
+            point = None
+            if isinstance(saved, list) and len(saved) == 2 and all(type(v) is int for v in saved):
+                if all(-(2**31) <= v < 2**31 for v in saved):
+                    point = QPoint(*saved)
+            self.move(self._clamp_position(point))
+        self.refresh_visibility()
+
+    def _clamp_position(self, point: QPoint | None) -> QPoint:
+        screen = None
+        if point is not None:
+            screen = QGuiApplication.screenAt(QRect(point, self.size()).center())
+            if screen is None:
+                screen = QGuiApplication.screenAt(point)
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+            point = None
+        if screen is None:
+            return QPoint()
+        area = screen.availableGeometry()
+        max_x = max(area.left(), area.right() - self.width() + 1)
+        max_y = max(area.top(), area.bottom() - self.height() + 1)
+        if point is None:
+            return QPoint(max(area.left(), max_x - 14), max(area.top(), max_y - 14))
+        return QPoint(max(area.left(), min(max_x, point.x())), max(area.top(), min(max_y, point.y())))
+
+    def refresh_visibility(self) -> None:
+        if not self._running:
+            return
+        cfg = self.controller.cfg
+        if not cfg["pet.enabled"]:
+            self._hide_pet()
+            return
+        if QGuiApplication.platformName() == "windows":
+            foreground = get_foreground_window()
+            # 本程序的临时翻译窗口成为前台时，沿用打开前的判定。
+            if foreground and not self.controller.pet_keeps_fullscreen_state(foreground):
+                fullscreen = window_covers_monitor(foreground, int(self.winId()))
+                if self._fullscreen and not fullscreen:
+                    self._resume_at = monotonic() + 0.30
+                self._fullscreen = fullscreen
+        if self._fullscreen or self._captures or monotonic() < self._resume_at:
+            self._hide_pet()
+        elif not self.isVisible():
+            self.show()
+            self._select_animation()
+
+    def _hide_pet(self) -> bool:
+        visible = self.isVisible() or self._menu.isVisible()
+        self._menu.hide()
+        self.hide()
+        self._drag_origin = None
+        self._dragging = False
+        self._feedback = ""
+        self._animation_timer.stop()
+        return visible
+
+    @contextmanager
+    def hide_for_capture(self, region: QRect | None = None):
+        if region is not None and not (
+            (self.isVisible() and self.geometry().intersects(region))
+            or (self._menu.isVisible() and self._menu.geometry().intersects(region))
+        ):
+            yield
+            return
+        self.begin_capture()
+        try:
+            yield
+        finally:
+            self.end_capture()
+
+    def begin_capture(self) -> None:
+        self._captures += 1
+        if self._hide_pet() and QGuiApplication.platformName() == "windows":
+            flush_desktop_composition()
+
+    def end_capture(self) -> None:
+        self._captures = max(0, self._captures - 1)
+        self.refresh_visibility()
+
+    def translation_changed(self, feedback: str = "") -> None:
+        if not self.isVisible():
+            return
+        if feedback and self._animated:
+            self._feedback = feedback
+        self._select_animation()
+
+    def _select_animation(self) -> None:
+        if not self.isVisible() or not self._animated:
+            self._animation_timer.stop()
+            self._frame = self.sprites.still
+            self.update()
+            return
+        state = "idle"
+        if self._dragging:
+            state = "drag"
+        elif self.controller.pet_translation_busy:
+            state = "work"
+        elif self._feedback:
+            state = self._feedback
+        if self._state != state or not self._animation_timer.isActive():
+            self._state = state
+            self._step = 0
+            self._show_frame()
+
+    def _show_frame(self) -> None:
+        index, delay = ANIMATIONS[self._state][self._step]
+        self._frame = self.sprites.frame(self._state, index)
+        self.update()
+        if self._state == "drag":
+            self._animation_timer.stop()
+        else:
+            self._animation_timer.start(delay)
+
+    def _advance(self) -> None:
+        self._step += 1
+        if self._step == len(ANIMATIONS[self._state]):
+            self._step = 0
+            if self._state in ("success", "error"):
+                self._feedback = ""
+                self._select_animation()
+                return
+        self._show_frame()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setCompositionMode(QPainter.CompositionMode_Source)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.drawPixmap(self.rect(), self._frame)
+
+    def contextMenuEvent(self, event) -> None:
+        self.refresh_visibility()
+        if not self.isVisible():
+            return
+        self.controller._remember_foreground()
+        point = event.globalPos()
+        area = self.screen().availableGeometry()
+        size = self._menu.sizeHint()
+        point.setX(max(area.left(), min(point.x(), area.right() - size.width() + 1)))
+        point.setY(max(area.top(), min(point.y(), area.bottom() - size.height() + 1)))
+        self._menu.popup(point)
+        if QGuiApplication.platformName() == "windows":
+            clear_window_topmost(int(self._menu.winId()))
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self._drag_origin = event.globalPosition().toPoint()
+            self._drag_offset = event.position().toPoint()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_origin is None:
+            return
+        point = event.globalPosition().toPoint()
+        if not self._dragging and (point - self._drag_origin).manhattanLength() >= QApplication.startDragDistance():
+            self._dragging = True
+            self._feedback = ""
+            self._select_animation()
+        if self._dragging:
+            self.move(point - self._drag_offset)
+            self.refresh_visibility()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self._drag_origin = None
+            if self._dragging:
+                self._dragging = False
+                self.move(self._clamp_position(self.pos()))
+                self.positionSaved.emit(self.pos())
+                self.refresh_visibility()
+                self._select_animation()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self._drag_origin = None
+            self.controller.show_input_popup()

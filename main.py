@@ -191,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="游戏翻译助手：截图翻译 + 中文输入翻译")
     parser.add_argument("--settings", action="store_true", help="启动后直接打开主界面（设置）")
     parser.add_argument("--minimized", action="store_true",
-                        help="启动后不显示主界面和托盘气泡，只在托盘待命（配合开机自启）")
+                        help="启动后不显示主界面和托盘气泡（配合开机自启）")
     parser.add_argument("--selftest", action="store_true",
                         help="运行环境自检（窗口、抓屏、防截屏、快捷键、配置），结果写入日志后退出")
     parser.add_argument("--verbose", action="store_true", help="输出调试日志")

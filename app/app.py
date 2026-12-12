@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import logging
 
-from PySide6.QtCore import QObject, QRect, QTimer
+from PySide6.QtCore import QObject, QPoint, QRect, QTimer
 from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QWidget
 
@@ -14,6 +14,7 @@ from .config import Config
 from .hotkeys import IPC_VERSION, IPC_VERSION_PROPERTY, IPC_WINDOW_TITLE, HotkeyManager
 from .llm import LLMClient
 from .translator import Translator
+from .ui.desktop_pet import DesktopPet
 from .ui.input_popup import InputPopup
 from .ui.main_window import MainWindow
 from .ui.region_selector import RegionSelector
@@ -55,6 +56,8 @@ HELP_TEXT = """
 <p><b>托盘与设置</b><br>
 关闭主窗口后仍可使用快捷键。单击托盘图标或再次双击程序即可打开主窗口。
 如需退出，请在托盘菜单中选择「退出」。配置文件的位置可在「模型接口」页查看。</p>
+<p><b>鲸鱼娘桌宠</b><br>
+拖动可移动位置，双击打开输入翻译，右键可进入桌宠设置。全屏时桌宠会自动隐藏。</p>
 <p><b>游戏全屏</b><br>
 如果输入弹窗让游戏失去焦点，可改用无边框窗口，或在「翻译偏好」尝试开启
 「输入弹窗不抢游戏焦点」。</p>"""
@@ -105,12 +108,16 @@ class TranslatorApp(QObject):
         self._prev_hwnd = 0
         self._result_was_visible = False
         self._capture_busy = False
+        self._capture_feedback = ""
+        self._input_tasks = 0
         self._queued_capture: tuple[QRect, QImage] | None = None
         self._sending = False
         self._pending_hash: str | None = None
         self._last_image_hash: str | None = None
         self._last_failed = False
         self._focus_warned_at = 0.0
+        self.pet: DesktopPet | None = None
+        self._started = False
 
         self.apply_settings()
         qapp.aboutToQuit.connect(self._on_quit)
@@ -135,10 +142,12 @@ class TranslatorApp(QObject):
     # 启动 / 退出
     # ================================================================
     def start(self, show_window: bool = True) -> None:
+        self._started = True
         if self.tray_usable:
             self.tray.show()
             if self.hotkey_errors:
                 self._notify_hotkey_errors()
+        self._apply_pet_settings()
         if show_window and self.hotkey_errors:
             self.show_main_window()
             return
@@ -194,6 +203,8 @@ class TranslatorApp(QObject):
         self.qapp.quit()
 
     def _on_quit(self) -> None:
+        if self.pet is not None:
+            self.pet.stop()
         self.hotkeys.clear()
         if QGuiApplication.platformName() == "windows":
             remove_window_property(int(self._ipc_win.winId()), IPC_VERSION_PROPERTY)
@@ -219,6 +230,8 @@ class TranslatorApp(QObject):
         self.result_win.set_font_size(int(c["font_size"]))
         self.set_auto_refresh(int(c["auto_refresh"] or 0), persist=False)
         self.tray.update_hotkey_labels()
+        if self._started:
+            self._apply_pet_settings()
         if self._main_win is not None:
             self._main_win.refresh_status()
         if self.hotkey_errors and self.tray.icon.isVisible():
@@ -249,6 +262,53 @@ class TranslatorApp(QObject):
     def show_help(self) -> None:
         win = self.main_window()
         win.show_help_page()
+
+    def show_pet_settings(self) -> None:
+        win = self.main_window()
+        win.switch_page(MainWindow.PAGE_PET)
+        win.show_and_raise()
+
+    def _apply_pet_settings(self) -> None:
+        enabled = bool(self.cfg["pet.enabled"])
+        self.tray.set_pet_enabled(enabled)
+        if self.pet is None:
+            if not enabled:
+                return
+            self.pet = DesktopPet(self)
+            if self.pet.sprites.still.isNull():
+                log.warning("鲸鱼娘静态立绘无法加载")
+        if enabled:
+            if self.pet.is_running:
+                self.pet.apply_settings()
+            else:
+                self.pet.start()
+        else:
+            self.pet.stop()
+
+    def toggle_pet(self) -> None:
+        enabled = not bool(self.cfg["pet.enabled"])
+        self.cfg["pet.enabled"] = enabled
+        self._save_cfg()
+        if self._main_win is not None:
+            self._main_win.form.sync_pet_enabled(enabled)
+        self._apply_pet_settings()
+
+    def save_pet_position(self, point: QPoint) -> None:
+        self.cfg["pet.position"] = [point.x(), point.y()]
+        self._save_cfg()
+
+    def pet_keeps_fullscreen_state(self, foreground: int) -> bool:
+        if not is_own_window(foreground):
+            return False
+        return self._main_win is None or int(self._main_win.winId()) != foreground
+
+    @property
+    def pet_translation_busy(self) -> bool:
+        return self._capture_busy or self._input_tasks > 0
+
+    def _update_pet_translation(self, feedback: str = "") -> None:
+        if self.pet is not None:
+            self.pet.translation_changed(feedback)
 
     # ================================================================
     # 热键分发
@@ -289,12 +349,19 @@ class TranslatorApp(QObject):
         if self._selector is not None:
             return
         self._remember_foreground()
+        if self.pet is not None:
+            self.pet.refresh_visibility()
+            self.pet.begin_capture()
         if self.popup.isVisible():
             self.popup.close()
         self._result_was_visible = self.result_win.isVisible()
         if self._result_was_visible:
             self.result_win.hide()
-        snapshot = grab_desktop()
+        try:
+            snapshot = grab_desktop()
+        except Exception:
+            self._on_capture_cancelled()
+            raise
         if not snapshot.frames:
             self._on_capture_cancelled()
             self.toast.show_message("截图失败，请重试", warning=True)
@@ -316,6 +383,8 @@ class TranslatorApp(QObject):
             return
         self._selector = None
         self._restore_focus()
+        if self.pet is not None:
+            self.pet.end_capture()
         self._queued_capture = None
         self.cfg["last_region"] = [rect.x(), rect.y(), rect.width(), rect.height()]
         self._save_cfg()
@@ -330,6 +399,8 @@ class TranslatorApp(QObject):
         if self._result_was_visible:
             self.result_win.show_result()
         self._restore_focus()
+        if self.pet is not None:
+            self.pet.end_capture()
         self._translate_queued_capture()
 
     def translate_region(self, rect: QRect, *, force: bool = False, image: QImage | None = None) -> None:
@@ -342,7 +413,11 @@ class TranslatorApp(QObject):
             if overlap:
                 window.hide()
             try:
-                img = grab_region(rect)
+                if self.pet is None:
+                    img = grab_region(rect)
+                else:
+                    with self.pet.hide_for_capture(rect):
+                        img = grab_region(rect)
             finally:
                 if overlap:
                     window.show_result()
@@ -363,6 +438,7 @@ class TranslatorApp(QObject):
             return
         self._pending_hash = digest
         self._capture_busy = True
+        self._update_pet_translation()
         self._last_failed = False
         if self.result_win.region != rect:
             self.result_win.set_region(rect)
@@ -375,6 +451,7 @@ class TranslatorApp(QObject):
                         on_finished=self._after_capture)
 
     def _on_screenshot_done(self, text: str, note: str = "") -> None:
+        self._capture_feedback = "success"
         self._last_image_hash = self._pending_hash
         self.result_win.set_result(text, note)
         if self.result_win.isVisible():
@@ -382,6 +459,10 @@ class TranslatorApp(QObject):
         log.info("截图翻译完成：%s", text[:160].replace("\n", " | "))
 
     def _on_screenshot_error(self, message: str) -> None:
+        if self._capture_busy:
+            self._capture_feedback = "error"
+        else:
+            self._update_pet_translation("error")
         self._last_failed = True
         self.result_win.set_error(message)
         if self.result_win.isVisible():
@@ -390,7 +471,10 @@ class TranslatorApp(QObject):
 
     def _after_capture(self) -> None:
         self._capture_busy = False
+        feedback = self._capture_feedback
+        self._capture_feedback = ""
         self._translate_queued_capture()
+        self._update_pet_translation(feedback)
 
     def _translate_queued_capture(self) -> None:
         if self._capture_busy or self._selector is not None or self._queued_capture is None:
@@ -432,6 +516,8 @@ class TranslatorApp(QObject):
     def show_input_popup(self) -> None:
         if self._selector is not None:
             return
+        if self.pet is not None:
+            self.pet.refresh_visibility()
         if self.popup.isVisible():
             self.popup.raise_()
             self.popup.activateWindow()
@@ -448,15 +534,21 @@ class TranslatorApp(QObject):
             if self._main_win is not None:
                 self._main_win.refresh_status()
         self.popup.set_translating(True)
+        self._input_tasks += 1
+        self._update_pet_translation()
         self.runner.run(self.translator.translate_text, zh, self.cfg.language_name(lang_code),
                         self.cfg["api.text_model"],
                         on_done=self._on_input_done, on_error=self._on_input_error)
 
     def _on_input_done(self, text: str) -> None:
+        self._input_tasks -= 1
+        self._update_pet_translation("success")
         self.popup.set_translating(False)
         self.popup.set_result(text)
 
     def _on_input_error(self, message: str) -> None:
+        self._input_tasks -= 1
+        self._update_pet_translation("error")
         self.popup.set_translating(False)
         self.popup.set_error(message)
 

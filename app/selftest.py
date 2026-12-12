@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QSystemTrayIcon
 from . import runtime
 from .app import HK_CAPTURE, HK_INPUT, HK_RECAPTURE
 from .capture import grab_region
+from .ui.desktop_pet import ANIMATIONS, PetSprites
 from .winutil import (
     exclude_from_capture,
     get_clipboard_text,
@@ -63,6 +64,11 @@ def run(controller) -> bool:
     results["system_icu_preloaded"] = runtime.preload_system_icu()
     if sys.platform == "win32":
         results["running_as_admin"] = bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+    sprites = PetSprites()
+    results["pet_assets_loaded"] = not sprites.still.isNull() and all(
+        sprites.frame(name, 0).cacheKey() != sprites.still.cacheKey() for name in ANIMATIONS
+    )
 
     registered = set(controller.hotkeys._ids)
     results["hotkeys"] = {key: f"{spec} -> {'OK' if _HOTKEY_IDS[key] in registered else 'FAILED (occupied?)'}"
@@ -172,6 +178,7 @@ def run(controller) -> bool:
         and results["result_window_visible"]
         and results["input_popup_visible"]
         and results["main_window_form_ok"]
+        and results["pet_assets_loaded"]
         and results["main_window_dirty_tracking"]
         and results["main_window_close_hides_to_tray"]
         and results["ipc_window_found"]

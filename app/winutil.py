@@ -90,6 +90,7 @@ _MOD_DISPLAY = [(MOD_WIN, "Win"), (MOD_CONTROL, "Ctrl"), (MOD_ALT, "Alt"), (MOD_
 if IS_WINDOWS:
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    dwmapi = ctypes.WinDLL("dwmapi")
 
     ULONG_PTR = ctypes.c_size_t
 
@@ -124,6 +125,11 @@ if IS_WINDOWS:
             ("rcCaret", wintypes.RECT),
         )
 
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = (("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD))
+
+
     user32.RegisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT)
     user32.RegisterHotKey.restype = wintypes.BOOL
     user32.UnregisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int)
@@ -155,6 +161,24 @@ if IS_WINDOWS:
     user32.ShowWindow.restype = wintypes.BOOL
     user32.IsIconic.argtypes = (wintypes.HWND,)
     user32.IsIconic.restype = wintypes.BOOL
+    user32.IsZoomed.argtypes = (wintypes.HWND,)
+    user32.IsZoomed.restype = wintypes.BOOL
+    user32.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
+    user32.GetWindowLongW.restype = wintypes.LONG
+    user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.MonitorFromWindow.argtypes = (wintypes.HWND, wintypes.DWORD)
+    user32.MonitorFromWindow.restype = wintypes.HANDLE
+    user32.GetMonitorInfoW.argtypes = (wintypes.HANDLE, ctypes.POINTER(MONITORINFO))
+    user32.GetMonitorInfoW.restype = wintypes.BOOL
+    user32.SetWindowPos.argtypes = (wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_int, wintypes.UINT)
+    user32.SetWindowPos.restype = wintypes.BOOL
+    dwmapi.DwmGetWindowAttribute.argtypes = (wintypes.HWND, wintypes.DWORD,
+                                            ctypes.c_void_p, wintypes.DWORD)
+    dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
+    dwmapi.DwmFlush.argtypes = ()
+    dwmapi.DwmFlush.restype = ctypes.c_long
     user32.BringWindowToTop.argtypes = (wintypes.HWND,)
     user32.BringWindowToTop.restype = wintypes.BOOL
     user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
@@ -381,6 +405,52 @@ def get_window_class(hwnd: int) -> str:
 
 def is_shell_window(hwnd: int) -> bool:
     return get_window_class(hwnd) in _SHELL_WINDOW_CLASSES
+
+
+def covers_monitor(window: tuple[int, int, int, int], monitor: tuple[int, int, int, int],
+                   work: tuple[int, int, int, int], *, maximized_with_frame: bool) -> bool:
+    """几何坐标均为物理像素，允许 DWM 边缘有 1 像素的取整误差。"""
+    if maximized_with_frame and all(abs(a - b) <= 1 for a, b in zip(window, work)):
+        return False
+    left, top, right, bottom = window
+    return (left <= monitor[0] + 1 and top <= monitor[1] + 1
+            and right >= monitor[2] - 1 and bottom >= monitor[3] - 1)
+
+
+def window_covers_monitor(hwnd: int, monitor_window: int) -> bool:
+    """用同一坐标系比较外部前台窗口和桌宠所在的显示器。"""
+    if (not is_window_valid(hwnd) or user32.IsIconic(hwnd)
+            or is_own_window(hwnd) or is_shell_window(hwnd)):
+        return False
+    monitor = user32.MonitorFromWindow(monitor_window, 2)  # MONITOR_DEFAULTTONEAREST
+    info = MONITORINFO()
+    info.cbSize = ctypes.sizeof(info)
+    if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        return False
+    bounds = wintypes.RECT()
+    # DWMWA_EXTENDED_FRAME_BOUNDS 不含普通窗口的不可见调节边缘。
+    if dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(bounds), ctypes.sizeof(bounds)) != 0:
+        if not user32.GetWindowRect(hwnd, ctypes.byref(bounds)):
+            return False
+    style = user32.GetWindowLongW(hwnd, -16)  # GWL_STYLE
+    framed = style & 0x00C00000 == 0x00C00000 or bool(style & 0x00040000)
+
+    def edges(rect: wintypes.RECT) -> tuple[int, int, int, int]:
+        return rect.left, rect.top, rect.right, rect.bottom
+
+    return covers_monitor(edges(bounds), edges(info.rcMonitor), edges(info.rcWork),
+                          maximized_with_frame=bool(framed and user32.IsZoomed(hwnd)))
+
+
+def clear_window_topmost(hwnd: int) -> None:
+    if IS_WINDOWS:
+        # HWND_NOTOPMOST + SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+        user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x0013)
+
+
+def flush_desktop_composition() -> None:
+    if IS_WINDOWS:
+        dwmapi.DwmFlush()
 
 
 def allow_set_foreground(hwnd: int) -> bool:

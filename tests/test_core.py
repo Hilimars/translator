@@ -22,6 +22,19 @@ def _rmtree(path: Path) -> None:
         shutil.rmtree(path, ignore_errors=True)
 
 
+class FullscreenBoundsTests(unittest.TestCase):
+    def test_borderless_window_covers_only_its_monitor(self) -> None:
+        from app.winutil import covers_monitor
+
+        primary = (0, 0, 2560, 1440)
+        secondary = (-1920, 0, 0, 1080)
+        work = (-1920, 0, 0, 1040)
+        self.assertTrue(covers_monitor(secondary, secondary, work, maximized_with_frame=False))
+        self.assertFalse(covers_monitor(primary, secondary, work, maximized_with_frame=False))
+        self.assertFalse(covers_monitor(work, secondary, work, maximized_with_frame=True))
+        self.assertFalse(covers_monitor(secondary, secondary, secondary, maximized_with_frame=True))
+
+
 class ConfigTests(unittest.TestCase):
     def setUp(self) -> None:
         _rmtree(TMP)

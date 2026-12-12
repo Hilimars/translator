@@ -13,6 +13,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -384,6 +385,9 @@ class TranslatorAppTests(_Base):
 
     def tearDown(self) -> None:
         c = self.controller
+        if c.pet is not None:
+            c.pet.stop()
+            c.pet.close()
         c.auto_timer.stop()
         c.hotkeys.clear()
         if c._selector is not None:
@@ -409,6 +413,105 @@ class TranslatorAppTests(_Base):
         self.controller.cfg["hotkeys.capture"] = "ctrl+alt+k"
         self.controller.tray.update_hotkey_labels()
         self.assertIn("Ctrl + Alt + K", self.controller.tray.act_capture.text())
+
+    def test_pet_settings_motion_and_capture(self) -> None:
+        from PySide6.QtTest import QTest
+        from app.ui.desktop_pet import ANIMATIONS, PetSprites
+
+        c = self.controller
+        self.assertEqual(c.cfg["pet.size"], "medium")
+        c.start(show_window=False)
+        pet = c.pet
+        self.assertTrue(pet.isVisible())
+        self.assertFalse(pet.windowFlags() & Qt.WindowStaysOnTopHint)
+        self.assertEqual(pet.width(), 160)
+        self.assertTrue(pet._animation_timer.isActive())
+        for name, frames in ANIMATIONS.items():
+            pixmaps = [pet.sprites.frame(name, index) for index, _ in frames]
+            self.assertTrue(all(not pixmap.isNull() for pixmap in pixmaps))
+            self.assertNotEqual(pixmaps[0].cacheKey(), pet.sprites.still.cacheKey())
+        sprites = PetSprites(TMP)
+        sprites.still = pet.sprites.still
+        self.assertEqual(sprites.frame("work", 0).cacheKey(), pet.sprites.still.cacheKey())
+
+        before_drag = pet.pos()
+        center = pet.rect().center()
+        QTest.mousePress(pet, Qt.LeftButton, pos=center)
+        QTest.mouseMove(pet, center - QPoint(60, 40))
+        QTest.mouseRelease(pet, Qt.LeftButton, pos=center)
+        self.assertNotEqual(pet.pos(), before_drag)
+        saved = Config(c.cfg.path)["pet.position"]
+        self.assertEqual(saved, [pet.x(), pet.y()])
+
+        pet._menu.actions()[0].trigger()
+        self.assertEqual(c.main_win._stack.currentIndex(), c.main_win.PAGE_PET)
+        c.main_win.form.chk_pet_animated.setChecked(False)
+        c.main_win.form.cmb_pet_size.setCurrentIndex(2)
+        c.main_win.form.btn_pet_reset_position.click()
+        self.assertTrue(c.main_win.save(confirm_no_key=False))
+        self.assertEqual(pet.width(), 208)
+        self.assertIsNone(c.cfg["pet.position"])
+        self.assertFalse(pet._animation_timer.isActive())
+        self.assertEqual(pet._frame.cacheKey(), pet.sprites.still.cacheKey())
+
+        c.tray.act_pet.trigger()
+        self.assertFalse(pet.isVisible())
+        self.assertFalse(c.main_win.form.is_dirty())
+        c.tray.act_pet.trigger()
+        self.assertTrue(pet.isVisible())
+
+        fake_desktop = self.appmod.grab_desktop
+
+        def grab_while_hidden():
+            self.assertFalse(pet.isVisible())
+            return fake_desktop()
+
+        with patch.object(self.appmod, "grab_desktop", grab_while_hidden):
+            c.start_capture()
+        self.assertFalse(pet.isVisible())
+        c._selector.close()
+        self.assertTrue(pet.isVisible())
+        rect = pet.geometry().intersected(QRect(pet.pos(), pet.size() / 2))
+
+        def grab_region_while_hidden(region):
+            self.assertFalse(pet.isVisible())
+            return make_image(region.width(), region.height())
+
+        with patch.object(self.appmod, "grab_region", grab_region_while_hidden):
+            c.translate_region(rect, force=True)
+        self.assertTrue(pet.isVisible())
+        c.runner.wait_all()
+        spin()
+
+    def test_pet_fullscreen_pauses_and_honors_translation_window(self) -> None:
+        from app.ui import desktop_pet
+
+        c = self.controller
+        c.start(show_window=False)
+        pet = c.pet
+        with (patch.object(desktop_pet.QGuiApplication, "platformName", return_value="windows"),
+              patch.object(desktop_pet, "get_foreground_window", return_value=100) as foreground,
+              patch.object(desktop_pet, "window_covers_monitor", return_value=True) as covers,
+              patch.object(c, "pet_keeps_fullscreen_state", side_effect=lambda hwnd: hwnd == 200),
+              patch.object(desktop_pet, "monotonic", return_value=1.0) as ticks):
+            pet._menu.popup(pet.pos())
+            pet.refresh_visibility()
+            self.assertFalse(pet.isVisible())
+            self.assertFalse(pet._menu.isVisible())
+            self.assertFalse(pet._animation_timer.isActive())
+
+            foreground.return_value = 200
+            covers.return_value = False
+            pet.refresh_visibility()
+            self.assertFalse(pet.isVisible())
+
+            foreground.return_value = 300
+            pet.refresh_visibility()
+            self.assertFalse(pet.isVisible())
+            ticks.return_value = 1.45
+            pet.refresh_visibility()
+            self.assertTrue(pet.isVisible())
+            self.assertTrue(pet._animation_timer.isActive())
 
     def test_hotkeys_registered_without_error(self) -> None:
         c = self.controller

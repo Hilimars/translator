@@ -7,7 +7,7 @@ import logging
 import os
 from typing import Any
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt, QThread, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSignalBlocker, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import config as cfgmod
-from ..config import LANGUAGES, Config
+from ..config import LANGUAGES, PET_SIZES, Config
 from ..llm import LLMClient
 from ..winutil import hotkey_display, hotkey_is_available, qt_key_to_vk, vk_to_spec
 from .style import ACCENT, ERROR, MUTED, SUCCESS
@@ -194,6 +194,7 @@ class SettingsForm(QWidget):
         self.page_api = self._build_api_page()
         self.page_hotkeys = self._build_hotkey_page()
         self.page_prefs = self._build_prefs_page()
+        self.page_pet = self._build_pet_page()
 
         self.lbl_error = QLabel("")
         self.lbl_error.setProperty("role", "error")
@@ -207,6 +208,7 @@ class SettingsForm(QWidget):
             self.tabs.addTab(self.page_api, "接口配置")
             self.tabs.addTab(self.page_hotkeys, "快捷键")
             self.tabs.addTab(self.page_prefs, "翻译与偏好")
+            self.tabs.addTab(self.page_pet, "桌宠")
             root = QVBoxLayout(self)
             root.setContentsMargins(0, 0, 0, 0)
             root.setSpacing(8)
@@ -218,9 +220,9 @@ class SettingsForm(QWidget):
             edit.textChanged.connect(lambda _text: self.edited.emit())
         for spin in (self.sp_timeout, self.sp_font):
             spin.valueChanged.connect(lambda _v: self.edited.emit())
-        for combo in (self.cmb_lang, self.cmb_upscale):
+        for combo in (self.cmb_lang, self.cmb_upscale, self.cmb_pet_size):
             combo.currentIndexChanged.connect(lambda _i: self.edited.emit())
-        for chk in (self.chk_auto_copy, self.chk_no_focus):
+        for chk in (self.chk_auto_copy, self.chk_no_focus, self.chk_pet_enabled, self.chk_pet_animated):
             chk.toggled.connect(lambda _c: self.edited.emit())
         for hk in (self.hk_capture, self.hk_input, self.hk_recapture):
             hk.changed.connect(lambda _s: self.edited.emit())
@@ -423,6 +425,54 @@ class SettingsForm(QWidget):
         lay.addStretch(1)
         return w
 
+    def _build_pet_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        card, body = _make_card("鲸鱼娘")
+        self.chk_pet_enabled = QCheckBox("显示桌宠")
+        self.chk_pet_enabled.setChecked(bool(self.cfg["pet.enabled"]))
+        self.chk_pet_animated = QCheckBox("播放动画")
+        self.chk_pet_animated.setChecked(bool(self.cfg["pet.animated"]))
+        self.cmb_pet_size = QComboBox()
+        for key, label, _ in PET_SIZES:
+            self.cmb_pet_size.addItem(label, key)
+        self._load_pet_size(self.cfg["pet.size"])
+        self._pet_reset_position = False
+        self.btn_pet_reset_position = QPushButton("重置桌宠位置")
+        self.btn_pet_reset_position.clicked.connect(self._reset_pet_position)
+        size_row = QFormLayout()
+        size_row.addRow("桌宠尺寸", self.cmb_pet_size)
+        body.addWidget(self.chk_pet_enabled)
+        body.addWidget(self.chk_pet_animated)
+        body.addLayout(size_row)
+        body.addWidget(self.btn_pet_reset_position, alignment=Qt.AlignLeft)
+        credits = QLabel(
+            '<a href="https://space.bilibili.com/4168597">角色设计 · ZipZipPipe</a>'
+            '　<a href="https://github.com/vlln/whale-girl#state-preview">动作素材 · whale-girl</a>'
+        )
+        credits.setTextFormat(Qt.RichText)
+        credits.setOpenExternalLinks(True)
+        body.addWidget(credits)
+        layout.addWidget(card)
+        layout.addStretch(1)
+        return page
+
+    def _reset_pet_position(self) -> None:
+        self._pet_reset_position = True
+        self.btn_pet_reset_position.setEnabled(False)
+        self.edited.emit()
+
+    def sync_pet_enabled(self, enabled: bool) -> None:
+        # 托盘的立即操作只同步显示开关，保留设置页的其他未保存修改。
+        self._saved["pet_enabled"] = enabled
+        with QSignalBlocker(self.chk_pet_enabled):
+            self.chk_pet_enabled.setChecked(enabled)
+        self.edited.emit()
+
+    def _load_pet_size(self, value: str | None) -> None:
+        self._select_data(self.cmb_pet_size, value if any(value == key for key, _, _ in PET_SIZES) else "medium")
+
     @staticmethod
     def _select_data(combo: QComboBox, value: Any) -> None:
         idx = combo.findData(value)
@@ -441,6 +491,10 @@ class SettingsForm(QWidget):
             "font": self.sp_font.value(),
             "auto_copy": self.chk_auto_copy.isChecked(),
             "no_focus": self.chk_no_focus.isChecked(),
+            "pet_enabled": self.chk_pet_enabled.isChecked(),
+            "pet_animated": self.chk_pet_animated.isChecked(),
+            "pet_size": self.cmb_pet_size.currentData(),
+            "pet_reset_position": self._pet_reset_position,
         }
 
     def is_dirty(self) -> bool:
@@ -468,6 +522,11 @@ class SettingsForm(QWidget):
         self.sp_font.setValue(int(c["font_size"]))
         self.chk_auto_copy.setChecked(bool(c["auto_copy"]))
         self.chk_no_focus.setChecked(bool(c["input_popup_no_focus"]))
+        self.chk_pet_enabled.setChecked(bool(c["pet.enabled"]))
+        self.chk_pet_animated.setChecked(bool(c["pet.animated"]))
+        self._load_pet_size(c["pet.size"])
+        self._pet_reset_position = False
+        self.btn_pet_reset_position.setEnabled(True)
         self.set_error("")
         self.mark_saved()
 
@@ -536,12 +595,19 @@ class SettingsForm(QWidget):
         c["font_size"] = self.sp_font.value()
         c["auto_copy"] = self.chk_auto_copy.isChecked()
         c["input_popup_no_focus"] = self.chk_no_focus.isChecked()
+        c["pet.enabled"] = self.chk_pet_enabled.isChecked()
+        c["pet.animated"] = self.chk_pet_animated.isChecked()
+        c["pet.size"] = self.cmb_pet_size.currentData()
+        if self._pet_reset_position:
+            c["pet.position"] = None
         try:
             c.save()
         except OSError as e:
             self.set_error(f"配置文件写入失败：{e}\n{c.path}")
             return False
         self.set_error("")
+        self._pet_reset_position = False
+        self.btn_pet_reset_position.setEnabled(True)
         self.mark_saved()
         return True
 
@@ -565,6 +631,10 @@ class SettingsForm(QWidget):
         self.sp_font.setValue(int(d["font_size"]))
         self.chk_auto_copy.setChecked(bool(d["auto_copy"]))
         self.chk_no_focus.setChecked(bool(d["input_popup_no_focus"]))
+        self.chk_pet_enabled.setChecked(d["pet"]["enabled"])
+        self.chk_pet_animated.setChecked(d["pet"]["animated"])
+        self._select_data(self.cmb_pet_size, d["pet"]["size"])
+        self._reset_pet_position()
         self.set_error("")
 
     # ==================================================================

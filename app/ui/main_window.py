@@ -78,12 +78,14 @@ class MainWindow(QWidget):
     PAGE_HOTKEYS = 2
     PAGE_PREFS = 3
     PAGE_HELP = 4
+    PAGE_PET = 5
     PAGES = (
         ("概览", "home", "在游戏中也可以直接使用下方快捷键。"),
         ("模型接口", "model", "支持 OpenAI 兼容接口。"),
         ("快捷键", "keyboard", "点击「录制」，然后按下要使用的组合键。"),
         ("翻译偏好", "settings", ""),
         ("使用说明", "help", ""),
+        ("桌宠", "settings", "无边框全屏时自动隐藏，切回桌面后恢复。"),
     )
 
     def __init__(self, cfg: Config, controller: "TranslatorApp"):
@@ -111,7 +113,7 @@ class MainWindow(QWidget):
 
         self._stack = QStackedWidget()
         for page in (self._build_home_page(), self.form.page_api, self.form.page_hotkeys,
-                     self.form.page_prefs, self._build_help_page()):
+                     self.form.page_prefs, self._build_help_page(), self.form.page_pet):
             self._stack.addWidget(_wrap_scroll(page))
 
         self.lbl_banner = QLabel("")
@@ -438,7 +440,7 @@ class MainWindow(QWidget):
 
     def _update_buttons(self) -> None:
         dirty = self.form.is_dirty()
-        settings_page = self._stack.currentIndex() in (self.PAGE_API, self.PAGE_HOTKEYS, self.PAGE_PREFS)
+        settings_page = self._stack.currentIndex() in (self.PAGE_API, self.PAGE_HOTKEYS, self.PAGE_PREFS, self.PAGE_PET)
         for button in (self.btn_save, self.btn_discard):
             button.setVisible(settings_page or dirty)
             button.setEnabled(dirty)

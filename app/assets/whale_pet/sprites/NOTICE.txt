@@ -1,0 +1,14 @@
+Whale Girl / 鲸鱼娘
+
+Character design: ZipZipPipe
+https://space.bilibili.com/4168597
+
+Animation sprite sheets: vlln/whale-girl
+https://github.com/vlln/whale-girl/tree/main/lib/assets/characters/whale-girl
+
+GameTranslator uses the idle, drag, working, celebrate and error sheets.
+The working and celebrate sheets are named work.png and success.png here.
+The still image is the first frame of idle.png.
+
+The upstream repository's MIT license is included in LICENSE.whale-girl.txt.
+The original sticker is credited separately and is not bundled here.

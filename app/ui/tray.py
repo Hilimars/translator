@@ -31,6 +31,8 @@ class Tray:
         self.act_auto = self.menu.addAction("自动刷新上次区域")
         self.act_auto.setCheckable(True)
         self.menu.addSeparator()
+        self.act_pet = self.menu.addAction("")
+        self.set_pet_enabled(bool(app.cfg["pet.enabled"]))
         self.act_about = self.menu.addAction("使用说明")
         self.menu.addSeparator()
         self.act_quit = self.menu.addAction("退出")
@@ -40,6 +42,7 @@ class Tray:
         self.act_input.triggered.connect(app.show_input_popup)
         self.act_refresh.triggered.connect(app.refresh_last)
         self.act_auto.toggled.connect(lambda checked: app.set_auto_refresh(10 if checked else 0))
+        self.act_pet.triggered.connect(app.toggle_pet)
         self.act_about.triggered.connect(app.show_help)
         self.act_quit.triggered.connect(app.quit)
 
@@ -52,6 +55,9 @@ class Tray:
         self.act_auto.blockSignals(True)
         self.act_auto.setChecked(bool(checked))
         self.act_auto.blockSignals(False)
+
+    def set_pet_enabled(self, enabled: bool) -> None:
+        self.act_pet.setText("隐藏桌宠" if enabled else "显示桌宠")
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         # 左键单击 / 双击：打开（或顶起）主界面；中键：直接截图翻译

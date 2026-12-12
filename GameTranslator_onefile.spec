@@ -23,7 +23,7 @@ a = Analysis(
     ["main.py"],
     pathex=[str(ROOT)],
     binaries=[],
-    datas=[],
+    datas=[(str(ROOT / "app/assets/whale_pet/sprites"), "app/assets/whale_pet/sprites")],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
