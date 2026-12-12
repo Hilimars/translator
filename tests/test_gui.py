@@ -439,7 +439,17 @@ class TranslatorAppTests(_Base):
         center = pet.rect().center()
         QTest.mousePress(pet, Qt.LeftButton, pos=center)
         QTest.mouseMove(pet, center - QPoint(60, 40))
+        self.assertEqual(pet._state, "drag")
+        self.assertTrue(pet._animation_timer.isActive())
+        first_drag_frame = pet._frame.cacheKey()
+        for _ in range(len(ANIMATIONS["drag"]) - 1):
+            pet._advance()
+            self.assertNotEqual(pet._frame.cacheKey(), first_drag_frame)
+        pet._advance()
+        self.assertEqual(pet._frame.cacheKey(), first_drag_frame)
         QTest.mouseRelease(pet, Qt.LeftButton, pos=center)
+        self.assertEqual(pet._state, "idle")
+        self.assertFalse(pet._click_timer.isActive())
         self.assertNotEqual(pet.pos(), before_drag)
         saved = Config(c.cfg.path)["pet.position"]
         self.assertEqual(saved, [pet.x(), pet.y()])
@@ -483,6 +493,50 @@ class TranslatorAppTests(_Base):
         self.assertTrue(pet.isVisible())
         c.runner.wait_all()
         spin()
+
+    def test_pet_click_reactions_preserve_the_double_click_shortcut(self) -> None:
+        from PySide6.QtTest import QTest
+        from app.ui.desktop_pet import ANIMATIONS
+
+        c = self.controller
+        c.start(show_window=False)
+        pet = c.pet
+        head, body, legs = QPoint(60, 60), QPoint(62, 115), QPoint(72, 152)
+        for point, state in ((head, "pet_head"), (body, "pet_body"), (legs, "pet_legs")):
+            with self.subTest(state=state):
+                QTest.mouseClick(pet, Qt.LeftButton, pos=point)
+                self.assertEqual(pet._state, "idle")
+                self.assertTrue(pet._click_timer.isActive())
+                spin(QApplication.doubleClickInterval() + 50)
+                self.assertEqual(pet._state, state)
+                for _ in range(len(ANIMATIONS[state]) - pet._step):
+                    pet._advance()
+                self.assertEqual(pet._state, "idle")
+
+        for point in (QPoint(8, 12), QPoint(129, 93)):
+            QTest.mouseClick(pet, Qt.LeftButton, pos=point)
+            self.assertFalse(pet._click_timer.isActive())
+
+        QTest.mouseClick(pet, Qt.LeftButton, pos=head)
+        self.assertTrue(pet._click_timer.isActive())
+        with patch.object(c, "show_input_popup") as open_input:
+            QTest.mouseDClick(pet, Qt.LeftButton, pos=head)
+            open_input.assert_called_once_with()
+        self.assertFalse(pet._click_timer.isActive())
+        self.assertEqual(pet._state, "idle")
+
+        QTest.mouseClick(pet, Qt.LeftButton, pos=head)
+        self.assertTrue(pet._click_timer.isActive())
+        pet.begin_capture()
+        self.assertFalse(pet._click_timer.isActive())
+        pet.end_capture()
+        self.assertEqual(pet._state, "idle")
+
+        c.cfg["pet.animated"] = False
+        pet.apply_settings()
+        QTest.mouseClick(pet, Qt.LeftButton, pos=head)
+        self.assertFalse(pet._click_timer.isActive())
+        self.assertEqual(pet._frame.cacheKey(), pet.sprites.still.cacheKey())
 
     def test_pet_hides_for_selected_foreground_apps(self) -> None:
         from app.ui import desktop_pet

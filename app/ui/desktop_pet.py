@@ -20,10 +20,13 @@ if TYPE_CHECKING:
 log = logging.getLogger("translator.pet")
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "whale_pet" / "sprites"
 FRAME_SIZE = 256
-# 每项为 (帧序号, 毫秒)。成功与失败为一次性反馈。
+# 每项为 (帧序号, 毫秒)。点击动作和翻译反馈只播放一次。
 ANIMATIONS = {
     "idle": ((0, 2400), (1, 110), (2, 90)),
-    "drag": ((0, 200),),
+    "drag": tuple(enumerate((70, 70, 80, 70, 70, 70, 70, 80, 70, 70))),
+    "pet_head": tuple(enumerate((40, 50, 50, 50, 50, 120, 90, 180, 80, 70, 60, 60))),
+    "pet_body": tuple(enumerate((70, 90, 70, 90, 70, 100, 70, 100, 90, 120))),
+    "pet_legs": tuple(enumerate((50, 40, 40, 50, 50, 80, 50, 50, 40, 70, 50, 50, 70, 50, 50, 60, 60, 70))),
     "work": ((0, 360), (1, 300), (2, 330)),
     "success": ((0, 170), (1, 260), (2, 320)),
     "error": ((0, 100), (1, 660)),
@@ -67,6 +70,9 @@ class DesktopPet(QWidget):
         self._state = "idle"
         self._step = 0
         self._feedback = ""
+        self._reaction = ""
+        self._pressed_reaction = ""
+        self._pending_reaction = ""
         self._drag_origin: QPoint | None = None
         self._drag_offset = QPoint()
         self._dragging = False
@@ -81,6 +87,10 @@ class DesktopPet(QWidget):
         self._animation_timer = QTimer(self)
         self._animation_timer.setSingleShot(True)
         self._animation_timer.timeout.connect(self._advance)
+        self._click_timer = QTimer(self)
+        self._click_timer.setSingleShot(True)
+        self._click_timer.setTimerType(Qt.PreciseTimer)
+        self._click_timer.timeout.connect(self._play_pending_reaction)
         self._menu = QMenu(self)
         self._menu.addAction("设置", controller.show_pet_settings)
         self._menu.addSeparator()
@@ -135,6 +145,7 @@ class DesktopPet(QWidget):
         self._animated = bool(cfg["pet.animated"])
         if not self._animated:
             self._feedback = ""
+            self._clear_reaction()
         self._display_changed()
         self._select_animation()
 
@@ -204,6 +215,7 @@ class DesktopPet(QWidget):
         self._drag_origin = None
         self._dragging = False
         self._feedback = ""
+        self._clear_reaction()
         self._animation_timer.stop()
         return visible
 
@@ -237,7 +249,7 @@ class DesktopPet(QWidget):
             self._feedback = feedback
         self._select_animation()
 
-    def _select_animation(self) -> None:
+    def _select_animation(self, *, restart: bool = False) -> None:
         if not self.isVisible() or not self._animated:
             self._animation_timer.stop()
             self._frame = self.sprites.still
@@ -246,11 +258,13 @@ class DesktopPet(QWidget):
         state = "idle"
         if self._dragging:
             state = "drag"
+        elif self._reaction:
+            state = self._reaction
         elif self.controller.pet_translation_busy:
             state = "work"
         elif self._feedback:
             state = self._feedback
-        if self._state != state or not self._animation_timer.isActive():
+        if restart or self._state != state or not self._animation_timer.isActive():
             self._state = state
             self._step = 0
             self._show_frame()
@@ -259,15 +273,16 @@ class DesktopPet(QWidget):
         index, delay = ANIMATIONS[self._state][self._step]
         self._frame = self.sprites.frame(self._state, index)
         self.update()
-        if self._state == "drag":
-            self._animation_timer.stop()
-        else:
-            self._animation_timer.start(delay)
+        self._animation_timer.start(delay)
 
     def _advance(self) -> None:
         self._step += 1
         if self._step == len(ANIMATIONS[self._state]):
             self._step = 0
+            if self._state == self._reaction:
+                self._reaction = ""
+                self._select_animation()
+                return
             if self._state in ("success", "error"):
                 self._feedback = ""
                 self._select_animation()
@@ -292,10 +307,41 @@ class DesktopPet(QWidget):
         point.setY(max(area.top(), min(point.y(), area.bottom() - size.height() + 1)))
         self._menu.popup(point)
 
+    def _reaction_at(self, point: QPoint) -> str:
+        if not self._animated or not self.rect().contains(point):
+            return ""
+        x = point.x() * FRAME_SIZE // self.width()
+        y = point.y() * FRAME_SIZE // self.height()
+        image = self._frame.toImage()
+        if image.isNull() or image.pixelColor(x, y).alpha() < 64:
+            return ""
+        # 点击区按 256 像素的立绘划分，透明区域和外侧尾巴不触发。
+        if y < 142 and 22 <= x < 186:
+            return "pet_head"
+        if y >= 234 and 66 <= x < 146:
+            return "pet_legs"
+        if y < 234 and 26 <= x < 165:
+            return "pet_body"
+        return ""
+
+    def _clear_reaction(self) -> None:
+        self._click_timer.stop()
+        self._pressed_reaction = self._pending_reaction = self._reaction = ""
+
+    def _play_pending_reaction(self) -> None:
+        self._click_timer.stop()
+        reaction, self._pending_reaction = self._pending_reaction, ""
+        if reaction and self._animated and self.isVisible() and not self._dragging:
+            self._reaction = reaction
+            self._select_animation(restart=True)
+
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
             self._drag_origin = event.globalPosition().toPoint()
             self._drag_offset = event.position().toPoint()
+            self._pressed_reaction = self._reaction_at(self._drag_offset)
+            if self._click_timer.isActive():
+                self._play_pending_reaction()
 
     def mouseMoveEvent(self, event) -> None:
         if self._drag_origin is None:
@@ -304,6 +350,7 @@ class DesktopPet(QWidget):
         if not self._dragging and (point - self._drag_origin).manhattanLength() >= QApplication.startDragDistance():
             self._dragging = True
             self._feedback = ""
+            self._clear_reaction()
             self._select_animation()
         if self._dragging:
             self.move(point - self._drag_offset)
@@ -311,15 +358,24 @@ class DesktopPet(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
-            self._drag_origin = None
+            origin, self._drag_origin = self._drag_origin, None
+            reaction, self._pressed_reaction = self._pressed_reaction, ""
             if self._dragging:
                 self._dragging = False
                 self.move(self._clamp_position(self.pos()))
                 self.positionSaved.emit(self.pos())
                 self.refresh_visibility()
                 self._select_animation()
+            elif origin is not None and reaction:
+                distance = (event.globalPosition().toPoint() - origin).manhattanLength()
+                if distance < QApplication.startDragDistance():
+                    self._pending_reaction = reaction
+                    # 等待系统的双击间隔，避免打开输入框前误播点击动作。
+                    self._click_timer.start(QApplication.doubleClickInterval())
 
     def mouseDoubleClickEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
             self._drag_origin = None
+            self._clear_reaction()
+            self._select_animation()
             self.controller.show_input_popup()
